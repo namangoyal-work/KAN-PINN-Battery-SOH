@@ -1,0 +1,32 @@
+[project]
+name = "kan-pinn-battery-soh"
+version = "0.1.0"
+description = "Physics-informed Kolmogorov-Arnold Networks for lithium-ion battery state-of-health estimation"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "Naman Goyal" }]
+keywords = ["battery", "state-of-health", "KAN", "PINN", "physics-informed"]
+
+[project.urls]
+Repository = "https://github.com/namangoyal-work/KAN-PINN-Battery-SOH"
+Issues = "https://github.com/namangoyal-work/KAN-PINN-Battery-SOH/issues"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "UP",  # pyupgrade
+    "SIM", # flake8-simplify
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

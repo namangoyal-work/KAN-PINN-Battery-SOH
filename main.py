@@ -1,128 +1,129 @@
+"""End-to-end pipeline: load MIT battery data, train AL-PKAN, evaluate."""
+
+import argparse
 import os
+
+import h5py
 import numpy as np
 import torch
-import h5py
 from torch.utils.data import DataLoader, random_split
 
-print("!!! SCRIPT STARTED !!!", flush=True)
-
+from evaluate import evaluate_model
 from src.data_processor import BatteryDataProcessor
 from src.dataset import BatterySOHDataset
 from train import train_al_pkan
 
-quicktest = True;
-def load_tri_mat_data(data_path):
-    print(f"Checking directory: {os.path.abspath(data_path)}", flush=True)
+
+def _deref(field, i):
+    """Dereference entry i of a MATLAB v7.3 cell array of any orientation."""
+    return field[i, 0] if field.shape[0] > 1 else field[0, i]
+
+
+def load_mat_data(data_path: str, max_cells: int | None = None):
+    """Extract per-cycle features from MATLAB v7.3 .mat files.
+
+    Expects the MIT/Stanford fast-charging dataset layout: a ``batch`` group
+    whose ``cycles`` field holds, per cell, arrays of voltage (V),
+    temperature (T) and discharge capacity (Qd) references.
+
+    Returns (features, soh, t_norm) arrays, or None if no .mat files exist.
+    """
+    print(f"Scanning directory: {os.path.abspath(data_path)}", flush=True)
     processor = BatteryDataProcessor()
-    all_features, all_u_true, all_t_norm = [], [], []
-    
-    files = [f for f in os.listdir(data_path) if f.endswith('.mat')]
+    all_features, all_soh, all_t_norm = [], [], []
+
+    files = [f for f in os.listdir(data_path) if f.endswith(".mat")]
     if not files:
-        print("No .mat files found!", flush=True)
+        print("No .mat files found.", flush=True)
         return None
 
     for file in files:
-        file_path = os.path.join(data_path, file)
-        print(f"\nOpening HDF5 file: {file}...", flush=True)
-        
-        with h5py.File(file_path, 'r') as f:
-            # In MATLAB v7.3, batch is a Group. Its fields are Datasets of references.
-            batch_group = f['batch']
-            
-            # Get the references for the 'cycles' struct for all cells
-            cycles_field = batch_group['cycles']
-            
-            # The shape is usually (num_cells, 1) or (1, num_cells)
-            num_cells = cycles_field.shape[0] if cycles_field.shape[0] > 1 else cycles_field.shape[1]
-            print(f"Successfully identified {num_cells} battery cells.", flush=True)
+        print(f"Opening {file}...", flush=True)
+        with h5py.File(os.path.join(data_path, file), "r") as f:
+            cycles_field = f["batch"]["cycles"]
+            num_cells = max(cycles_field.shape)
+            print(f"Found {num_cells} battery cells.", flush=True)
 
             for i in range(num_cells):
-                if quicktest and i >= 2:
+                if max_cells is not None and i >= max_cells:
                     break
-
                 try:
-                    # Dereference the cycles struct for cell 'i'
-                    cycles_ref = cycles_field[i, 0] if cycles_field.shape[0] > 1 else cycles_field[0, i]
-                    cell_cycles = f[cycles_ref] # This is a Group containing V, T, Qd, etc.
-                    
-                    if i == 0:
-                        print(f"Fields available in cycles: {list(cell_cycles.keys())}", flush=True)
-                    
-                    # The original MIT dataset uses 'Qd' for discharge capacity
-                    Qd_field_name = 'Qd' if 'Qd' in cell_cycles.keys() else 'Qdch'
-                    
-                    V_refs = cell_cycles['V']
-                    T_refs = cell_cycles['T']
-                    Qd_refs = cell_cycles[Qd_field_name]
-                    
-                    num_cycles = V_refs.shape[0] if V_refs.shape[0] > 1 else V_refs.shape[1]
-                    
-                    # Get Nominal Capacity from cycle 2 (cycle 0 and 1 can be noisy)
-                    q_nom_ref = Qd_refs[2, 0] if Qd_refs.shape[0] > 1 else Qd_refs[0, 2]
-                    q_nominal = np.max(np.array(f[q_nom_ref]).flatten())
+                    cell_cycles = f[_deref(cycles_field, i)]
+                    qd_name = "Qd" if "Qd" in cell_cycles else "Qdch"
+                    v_refs = cell_cycles["V"]
+                    t_refs = cell_cycles["T"]
+                    qd_refs = cell_cycles[qd_name]
+                    num_cycles = max(v_refs.shape)
+
+                    # Nominal capacity from cycle 2 (cycles 0-1 can be noisy).
+                    q_nominal = np.max(np.array(f[_deref(qd_refs, 2)]).flatten())
                     if np.isnan(q_nominal) or q_nominal < 0.5:
-                        print(f"Skipping cell {i} due to corrupted q_nominal: {q_nominal}", flush=True)
+                        print(f"Skipping cell {i}: bad nominal capacity {q_nominal}", flush=True)
                         continue
 
                     for j in range(1, num_cycles - 1):
                         try:
-                            # Dereference V, T, and Qd for cycle 'j'
-                            v_ref = V_refs[j, 0] if V_refs.shape[0] > 1 else V_refs[0, j]
-                            t_ref = T_refs[j, 0] if T_refs.shape[0] > 1 else T_refs[0, j]
-                            qd_ref = Qd_refs[j, 0] if Qd_refs.shape[0] > 1 else Qd_refs[0, j]
-                            
-                            V_raw = np.array(f[v_ref]).flatten()
-                            T_raw = np.array(f[t_ref]).flatten()
-                            Qd = np.max(np.array(f[qd_ref]).flatten())
-                            
-                            if len(V_raw) < 10: continue
+                            v_raw = np.array(f[_deref(v_refs, j)]).flatten()
+                            t_raw = np.array(f[_deref(t_refs, j)]).flatten()
+                            qd = np.max(np.array(f[_deref(qd_refs, j)]).flatten())
+                            if len(v_raw) < 10:
+                                continue
 
-                            # Interpolation
                             v_scaled, t_scaled = processor.interpolate_and_scale(
-                                np.arange(len(V_raw)), V_raw, T_raw
+                                np.arange(len(v_raw)), v_raw, t_raw
                             )
-                            
-                            # Build the 2050-dimensional input vector
                             t_norm = j / 2000.0
-                            dch_time = len(V_raw) / 100.0
-                            features = processor.build_feature_vector(v_scaled, t_scaled, dch_time, t_norm)
-                            
-                            all_features.append(features)
-                            all_u_true.append(1.0 - (Qd / q_nominal))
+                            dch_time = len(v_raw) / 100.0
+                            all_features.append(
+                                processor.build_feature_vector(v_scaled, t_scaled, dch_time, t_norm)
+                            )
+                            all_soh.append(qd / q_nominal)
                             all_t_norm.append(t_norm)
-                            
                         except Exception:
                             continue
-                            
+
                     if (i + 1) % 10 == 0:
-                        print(f"Extracted {i+1}/{num_cells} cells. Total cycles: {len(all_features)}", flush=True)
+                        print(
+                            f"Processed {i + 1}/{num_cells} cells ({len(all_features)} cycles).",
+                            flush=True,
+                        )
+                except Exception:
+                    print(f"Skipping cell {i}: unexpected structure.", flush=True)
 
-                except Exception as e:
-                    print(f"Skipping cell {i} due to internal structure error.", flush=True)
-                    continue
+    return np.array(all_features), np.array(all_soh), np.array(all_t_norm)
 
-    return np.array(all_features), np.array(all_u_true), np.array(all_t_norm)
 
-# --- EXECUTION ---
-data_path = "data/raw"
-result = load_tri_mat_data(data_path)
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train AL-PKAN on battery SOH data.")
+    parser.add_argument("--data-path", default="data/raw", help="Directory with .mat files")
+    parser.add_argument("--epochs", type=int, default=200, help="Training epochs")
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument(
+        "--max-cells", type=int, default=None, help="Limit cells per file (useful for smoke tests)"
+    )
+    parser.add_argument("--output", default="kan_pinn_model.pth", help="Checkpoint path")
+    args = parser.parse_args()
 
-if result is not None and len(result[0]) > 0:
-    X, U, T = result
-    print(f"\nEXTRACTION SUCCESS. Total cycles prepared for training: {len(X)}", flush=True)
-    
-    dataset = BatterySOHDataset(X, U, T)
-    train_ds, test_ds = random_split(dataset, [0.8, 0.2]) 
-    
-    
-    loader = DataLoader(train_ds, batch_size=32, shuffle=True)
-    
-    print("\n==================================================")
-    print("STARTING AL-PKAN TRAINING")
-    print("==================================================")
-    model, physics = train_al_pkan(loader, epochs=2)
-    
-    torch.save(model.state_dict(), "kan_pinn_model.pth")
-    print("FINISHED. Model saved as kan_pinn_model.pth.", flush=True)
-else:
-    print("\nFAILED: Data extraction yielded 0 cycles.", flush=True)
+    result = load_mat_data(args.data_path, max_cells=args.max_cells)
+    if result is None or len(result[0]) == 0:
+        raise SystemExit("Data extraction yielded 0 cycles; check --data-path.")
+
+    features, soh, t_norm = result
+    print(f"Extraction complete: {len(features)} cycles.", flush=True)
+
+    dataset = BatterySOHDataset(features, soh, t_norm)
+    train_ds, test_ds = random_split(dataset, [0.8, 0.2])
+    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True)
+    test_loader = DataLoader(test_ds, batch_size=args.batch_size)
+
+    print("Starting AL-PKAN training...", flush=True)
+    model, _ = train_al_pkan(train_loader, epochs=args.epochs)
+
+    torch.save(model.state_dict(), args.output)
+    print(f"Model saved to {args.output}.", flush=True)
+
+    evaluate_model(test_loader, model_path=args.output)
+
+
+if __name__ == "__main__":
+    main()

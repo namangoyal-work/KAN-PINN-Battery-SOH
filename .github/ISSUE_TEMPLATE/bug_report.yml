@@ -1,0 +1,35 @@
+name: Bug report
+description: Something crashes or produces wrong results
+labels: [bug]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Also tell us what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Exact command and, if relevant, which dataset files were in data/raw.
+      placeholder: python main.py --max-cells 2 --epochs 2
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        OS: macOS 15
+        Python: 3.12
+        torch: 2.4.0
+        pykan: 0.2.6
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / traceback
+      render: shell
