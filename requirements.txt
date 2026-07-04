@@ -1,12 +1,12 @@
-torch>=2.2
-numpy>=1.26
-scipy>=1.11
-h5py>=3.10
-matplotlib>=3.8
-pykan>=0.2.6
+torch>=2.12.1
+numpy>=2.2.6
+scipy>=1.15.3
+h5py>=3.16.0
+matplotlib>=3.10.9
+pykan>=0.2.8
 # pykan does not declare its own dependencies, so they are pinned here:
-scikit-learn>=1.4
-pandas>=2.1
-sympy>=1.12
-pyyaml>=6.0
-tqdm>=4.66
+scikit-learn>=1.7.2
+pandas>=2.3.3
+sympy>=1.14.0
+pyyaml>=6.0.3
+tqdm>=4.68.3
